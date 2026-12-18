@@ -1,0 +1,312 @@
+<!doctype html>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>MCSR Index lookup</title>
+
+<style>
+:root{color-scheme:light dark}
+
+/* page basics */
+body{
+  font:22.4px/1.5 system-ui,sans-serif;
+  max-width:89.6rem;
+  margin:auto;
+  padding:2.8rem 2.1rem;
+}
+
+/* top part with title and search */
+.topbar{
+  display:flex;
+  flex-wrap:wrap;
+  align-items:center;
+  justify-content:space-between;
+  gap:1.4rem;
+  margin-bottom:2.1rem;
+}
+
+h1{margin:0;font-size:2em}
+
+form{display:flex;flex-wrap:wrap;gap:.7rem}
+
+input,button,select{
+  font:inherit;
+  padding:.56rem .84rem;
+  border-radius:8.4px;
+}
+
+/* number skin split */
+.workspace{
+  display:grid;
+  grid-template-columns:1fr 448px;
+  gap:2.8rem;
+  align-items:start;
+}
+
+@media (max-width:896px){
+  .workspace{grid-template-columns:1fr}
+}
+
+/* score*/
+output{
+  display:block;
+  font-size:5.6rem;
+  font-weight:700;
+  line-height:1.1;
+  margin-bottom:1.4rem;
+}
+
+/* box under the score */
+#details{
+  padding:1.4rem;
+  border:1.4px solid gray;
+  border-radius:11.2px;
+}
+
+#details:empty{display:none}
+#details p{margin:1.05rem 0 0}
+
+.row{
+  display:flex;
+  justify-content:space-between;
+  gap:.7rem;
+  margin-bottom:.56rem;
+}
+
+.combined{
+  padding-top:.84rem;
+  border-top:1.4px solid gray;
+}
+
+aside{display:flex;justify-content:center}
+
+#skin{
+  width:448px;
+  max-width:100%;
+  height:auto;
+  object-fit:contain;
+}
+
+/* title + credit thing */
+.title{
+  display:flex;
+  align-items:baseline;
+  flex-wrap:wrap;
+  gap:.35rem 1.05rem;
+}
+
+.credit{
+  font-size:.8em;
+  color:gray;
+}
+</style>
+
+<header class="topbar">
+  <div class="title">
+    <h1>MCSR Index</h1>
+    <a class="credit" href="https://x.com/cheekytdl" target="_blank" rel="noopener">made with &lt;3 by tdl</a>
+  </div>
+  <form id="form">
+    <input id="username" placeholder="Username" required>
+    <select id="season">
+      <option value="">Current season</option>
+      <option value="all">All-time</option>
+    </select>
+    <button>Look up</button>
+  </form>
+</header>
+
+<main class="workspace">
+  <section>
+    <output id="score"></output>
+    <div id="details"></div>
+  </section>
+  <aside>
+    <img id="skin" alt="Minecraft player skin" hidden>
+  </aside>
+</main>
+
+<script>
+const $ = id => document.getElementById(id);
+// grab all the stuff on the page
+const [form, usernameInput, seasonSelect, score, details, skin] =
+  ['form', 'username', 'season', 'score', 'details', 'skin'].map($);
+
+// skin poses
+const POSES = [
+  'walk', 'run', 'wave', 'sit', 'sneak', 'point', 'dab', 'zombie',
+  'cheer', 'think', 'flex', 'salute', 'dance', 'punch', 'shrug', 'jump'
+];
+
+// persist searched player
+let listedPlayer = '';
+
+// api call
+async function fetchUser(path) {
+  const response = await fetch('https://api.mcsrranked.com/users/' + path);
+
+  if (response.status === 429) {
+    throw Error('Too many requests. Wait a few minutes.');
+  }
+
+  // turn the thing into json
+  const body = await response.json();
+
+  // api said no :(
+  if (body.status !== 'success') {
+    throw Error('No data for that player and season.');
+  }
+
+  return body.data;
+}
+
+// puts seasons in the dropdown
+function addSeasonOptions(history) {
+  Object.keys(history.seasonResults)
+    .sort((a, b) => b - a)
+    .forEach(s => seasonSelect.add(new Option('Season ' + s, s)));
+}
+
+// self explanatory
+function findPeakElo(history, currentElo) {
+  const peaks = Object.values(history.seasonResults)
+    .map(r => r.highest)
+    .filter(Number.isFinite);
+
+  if (currentElo != null) peaks.push(currentElo);
+
+  return peaks.length ? Math.max(...peaks) : null;
+}
+
+// the math. dont ask me to explain it
+function calculateIndex({ elo, averageMinutes, forfeitRate, matches }) {
+  // higher elo = bigger number
+  const skill = 2 ** ((elo - 1200) / 800);
+  // faster = bigger number
+  const speed = 15 / averageMinutes;
+  // Try going for 0%!
+  const consistency = 1 - forfeitRate;
+  //O_0 maybe queue less?
+  const experience = (matches / 500) ** 0.25;
+
+  // multiply it all together and hope everyone doesnt hate me
+  return 100 * skill * speed * consistency * experience;
+}
+
+// shows a random skin pose 
+function showSkin(username) {
+  const pose = POSES[Math.floor(Math.random() * POSES.length)];
+
+  skin.hidden = false;
+  skin.src = `https://skinrender.dev/render/${encodeURIComponent(username)}/body?pose=${pose}&size=1024`;
+  skin.alt = `${username}'s Minecraft skin (${pose} pose)`;
+}
+
+// puts text in the box (textContent so nothing explodes)
+function showMessage(text) {
+  details.innerHTML = '<p></p>';
+  details.firstChild.textContent = text;
+}
+
+// typing a new name = clear the old seasons
+usernameInput.addEventListener('input', () => {
+  // keeps the first 2 options, deletes the rest
+  seasonSelect.length = 2;
+  seasonSelect.value = '';
+  listedPlayer = '';
+});
+
+// the big one
+form.addEventListener('submit', async event => {
+  event.preventDefault();
+
+  // clear old stuff and say loading
+  score.textContent = '';
+  showMessage('Loading…');
+
+  try {
+    // clean up the name
+    const rawUsername = usernameInput.value.trim();
+    const username = encodeURIComponent(rawUsername);
+    const choice = seasonSelect.value;
+    const isAllTime = choice === 'all';
+    const isPastSeason = choice !== '' && !isAllTime;
+
+    // only fetch season history when we actually need it
+    let history = null;
+
+    if (isAllTime || isPastSeason || listedPlayer !== username) {
+      history = await fetchUser(username + '/seasons');
+
+      if (listedPlayer !== username) {
+        addSeasonOptions(history);
+        listedPlayer = username;
+      }
+    }
+
+    // get the actual player data
+    const player = await fetchUser(username + (isPastSeason ? '?season=' + choice : ''));
+    // all-time or this season
+    const stats = isAllTime ? player.statistics.total : player.statistics.season;
+
+    // figure out the elos. this part is kinda messy sorry
+    let currentElo = player.eloRate;
+    let peakElo;
+
+    if (isPastSeason) {
+      currentElo = player.seasonResult?.last.eloRate;
+      peakElo = history?.seasonResults?.[choice]?.highest ?? currentElo;
+    } else if (isAllTime) {
+      peakElo = findPeakElo(history, currentElo);
+    } else {
+      peakElo = player.seasonResult?.highest ?? currentElo;
+    }
+
+    // no elo = cant do anything
+    if (currentElo == null || peakElo == null) {
+      throw Error('Could not retrieve Elo data for this selection.');
+    }
+
+    // stats stuff
+    const completions = stats.completions.ranked;
+    const matches = stats.playedMatches.ranked;
+
+    // div/0 
+    if (!completions || !matches) {
+      throw Error('Needs at least one completion and match for this choice.');
+    }
+
+    // 70% peak + 30% current
+    const elo = 0.7 * peakElo + 0.3 * currentElo;
+    // ms -> minutes
+    const averageMinutes = stats.completionTime.ranked / completions / 60000;
+    const forfeitRate = stats.forfeits.ranked / matches;
+
+    // do the math
+    const index = calculateIndex({ elo, averageMinutes, forfeitRate, matches });
+
+    // show the big number
+    score.textContent = Math.round(index).toLocaleString();
+
+    // show the small stuff under it
+    details.innerHTML = `
+      <div class="row"><span>Peak Elo (70%)</span><strong>${peakElo.toFixed(1)}</strong></div>
+      <div class="row"><span>Current Elo (30%)</span><strong>${currentElo.toFixed(1)}</strong></div>
+      <div class="combined"><strong>Combined Elo: ${elo.toFixed(1)}</strong></div>
+      <p></p>
+    `;
+    details.querySelector('p').textContent =
+      `${player.nickname}: average ${averageMinutes.toFixed(2)} min, ` +
+      `${(forfeitRate * 100).toFixed(1)}% forfeits, ${matches} matches.`;
+
+    // slap the skin on there
+    showSkin(rawUsername);
+  } catch (error) {
+    // something broke
+    showMessage(
+      error instanceof TypeError
+        ? 'Could not read data from the API. Check your connection.'
+        : error.message
+    );
+  }
+});
+</script>
